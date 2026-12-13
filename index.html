@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>深淵地牢 Roguelike｜程序生成・永久死亡</title>
+<meta name="description" content="程序生成地牢 Roguelike：房間與走廊、視野（FOV）、怪物 AI、藥水武器、經驗升級、下樓深入，永久死亡。">
+<style>
+:root{--bg:#0d0f16;--panel:#171b28;--ink:#e8e6df;--muted:#9aa3b8;--gold:#e8b64c;--red:#e05252;--green:#5ec46a;--blue:#5aa7e8;--line:#2a3049}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;background:radial-gradient(120% 90% at 50% 0,#1c2138 0,var(--bg) 60%);color:var(--ink);line-height:1.55;min-height:100vh}
+button{font:inherit;cursor:pointer}.wrap{max-width:900px;margin:0 auto;padding:0 12px 40px}
+header{text-align:center;padding:20px 0 6px}h1{margin:4px 0;font-size:clamp(24px,6vw,38px);letter-spacing:.05em}
+.sub{color:var(--muted);margin:0 auto;max-width:640px;font-size:14px}
+.hud{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:12px 0}
+.hud span{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:13px}
+.hud b{color:var(--gold)}
+.hpbar{height:10px;background:#2a1420;border-radius:99px;overflow:hidden;max-width:520px;margin:0 auto 10px;border:1px solid var(--line)}
+.hpbar i{display:block;height:100%;background:linear-gradient(90deg,#c0392b,#e05252);transition:width .25s}
+.boardwrap{background:#05060a;border:2px solid var(--line);border-radius:14px;padding:8px;overflow:auto;text-align:center}
+#board{display:inline-grid;gap:0;font-family:ui-monospace,Menlo,Consolas,monospace;line-height:1;user-select:none;-webkit-user-select:none}
+.cell{width:18px;height:18px;display:flex;align-items:center;justify-content:center;font-size:15px;color:#cfd6ea}
+@media(max-width:640px){.cell{width:12px;height:12px;font-size:10px}}
+.cell.wall{color:#46507a}.cell.floor{color:#333c5c}.cell.explored{opacity:.38}.cell.hidden{color:transparent}
+.cell.player{color:#fff;font-weight:900;text-shadow:0 0 8px var(--gold)}
+.cell.monster{color:var(--red);font-weight:700}.cell.item{color:var(--gold)}.cell.stairs{color:var(--green);font-weight:900}
+#log{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;height:96px;overflow:auto;font-size:14px;margin:12px 0}
+#log div{padding:1px 0}#log .bad{color:#ff9a9a}#log .good{color:#9fe8a8}#log .gold{color:var(--gold)}
+.controls{display:flex;gap:16px;justify-content:center;align-items:center;flex-wrap:wrap;margin:8px 0}
+.dpad{display:grid;grid-template-columns:repeat(3,52px);grid-template-rows:repeat(3,52px);gap:4px}
+.dpad button,.btn{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;font-size:20px;font-weight:700}
+.dpad button:active,.btn:active{background:#232a44}
+.actions{display:flex;flex-direction:column;gap:8px}.btn{padding:10px 18px;font-size:15px;border-radius:999px}
+.btn.primary{background:var(--gold);color:#3a2a05;border-color:var(--gold)}
+.banner{text-align:center;font-size:20px;font-weight:900;padding:10px;display:none}
+.banner.show{display:block}.banner.dead{color:var(--red)}
+section.rules{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 18px;margin:18px 0;font-size:14px}
+section.rules h2{margin:4px 0 8px;font-size:18px}section.rules li{margin:3px 0}
+footer{color:var(--muted);font-size:12px;text-align:center;margin-top:24px;line-height:1.7}
+kbd{background:#232a44;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 6px;font-family:inherit}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>🕳️ 深淵地牢</h1>
+<p class="sub">程序生成的地牢，永久死亡。殺怪升級、撿藥水與武器，找到樓梯 <b>&gt;</b> 一層層往下——你能活到第幾層？</p>
+</header>
+<div class="hud" id="hud"></div>
+<div class="hpbar"><i id="hpfill" style="width:100%"></i></div>
+<div class="banner" id="banner"></div>
+<div class="boardwrap"><div id="board" aria-label="地牢地圖"></div></div>
+<div id="log" aria-live="polite"></div>
+<div class="controls">
+  <div class="dpad" aria-label="方向鍵">
+    <button data-dir="-1,-1" aria-label="左上">↖</button><button data-dir="0,-1" aria-label="上">↑</button><button data-dir="1,-1" aria-label="右上">↗</button>
+    <button data-dir="-1,0" aria-label="左">←</button><button data-dir="0,0" aria-label="等待">·</button><button data-dir="1,0" aria-label="右">→</button>
+    <button data-dir="-1,1" aria-label="左下">↙</button><button data-dir="0,1" aria-label="下">↓</button><button data-dir="1,1" aria-label="右下">↘</button>
+  </div>
+  <div class="actions">
+    <button class="btn" id="potionBtn">🧪 喝藥水 (Q)</button>
+    <button class="btn" id="descendBtn">⬇️ 下樓梯 (&gt;)</button>
+    <button class="btn primary" id="restartBtn">↻ 新的一局</button>
+  </div>
+</div>
+<section class="rules">
+<h2>📜 規則與範圍</h2>
+<ul>
+<li><b>目標／計分：</b>盡可能深入地牢。分數 = 深度×100 + 擊殺×25 + 金幣 + 等級×50。沒有「通關」——活得越深分數越高，死亡即結束（<b>永久死亡</b>，不能讀檔）。</li>
+<li><b>地牢生成：</b>每層隨機生成不重疊的房間，再以 L 形走廊依序連接（保證全圖連通），另加額外迴路走廊；樓梯在最後一個房間。</li>
+<li><b>視野（FOV）：</b>以射線投射（raycast LOS）計算，牆會擋住視線；走過的地方會以暗色記憶顯示，怪物與物品只在視野內可見。</li>
+<li><b>操作：</b>方向鍵 / <kbd>WASD</kbd> / <kbd>hjkl</kbd> / <kbd>yubn</kbd>（斜向）或觸控方向盤；撞向怪物即攻擊；<kbd>.</kbd> 等待一回合；<kbd>Q</kbd> 喝藥水；站在樓梯上按 <kbd>&gt;</kbd> 下樓。</li>
+<li><b>戰鬥：</b>傷害 = 攻擊力 ± 隨機浮動 − 防禦（至少 1）。怪物在視野內會追擊你，相鄰時攻擊；看不到你時隨機遊蕩。越深層怪物越強、種類越多（老鼠→哥布林→獸人→骷髏→巨魔→惡魔）。</li>
+<li><b>成長：</b>擊殺得經驗，升級提升生命上限、攻擊與防禦並回滿部分生命。地上有藥水（🧪 回血）、武器（⚔ 提升攻擊）、防具（🛡 提升防禦）、金幣（$ 計分）。</li>
+<li><b>範圍說明：</b>單機單人、回合制；無魔法系統、無商店、無存檔。每次新局地牢皆重新生成。</li>
+</ul>
+</section>
+<footer>
+免責聲明：本網站為非營利、僅供教育與娛樂用途的免費小遊戲，所有內容均為虛構；遊戲結果不構成任何建議。使用風險自負。<br>
+Disclaimer: Non-profit fan-made game for educational/entertainment purposes only. No warranty.
+</footer>
+</div>
+<script>
+(function(){
+'use strict';
+var W=44,H=26,TILE={WALL:0,FLOOR:1,STAIRS:2};
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+var MONSTER_TYPES=[
+ {name:'老鼠',glyph:'r',hp:6,atk:3,def:0,xp:4,minDepth:1},
+ {name:'哥布林',glyph:'g',hp:12,atk:5,def:1,xp:9,minDepth:1},
+ {name:'獸人',glyph:'o',hp:20,atk:8,def:2,xp:16,minDepth:2},
+ {name:'骷髏兵',glyph:'s',hp:26,atk:10,def:3,xp:24,minDepth:3},
+ {name:'巨魔',glyph:'T',hp:42,atk:14,def:4,xp:40,minDepth:4},
+ {name:'深淵惡魔',glyph:'D',hp:65,atk:19,def:6,xp:70,minDepth:6}
+];
+function generateDungeon(seed,depth){
+  depth=depth||1;
+  var rng=mulberry32(seed);
+  var tiles=[];for(var y=0;y<H;y++){tiles.push(new Array(W).fill(TILE.WALL));}
+  var rooms=[],attempts=0;
+  while(rooms.length<9&&attempts<220){
+    attempts++;
+    var rw=4+Math.floor(rng()*7),rh=3+Math.floor(rng()*5);
+    var rx=1+Math.floor(rng()*(W-rw-2)),ry=1+Math.floor(rng()*(H-rh-2));
+    var overlap=false;
+    for(var i=0;i<rooms.length;i++){var r=rooms[i];
+      if(rx<r.x+r.w+1&&rx+rw+1>r.x&&ry<r.y+r.h+1&&ry+rh+1>r.y){overlap=true;break;}}
+    if(overlap)continue;
+    var room={x:rx,y:ry,w:rw,h:rh,cx:rx+Math.floor(rw/2),cy:ry+Math.floor(rh/2)};
+    rooms.push(room);
+    for(var yy=ry;yy<ry+rh;yy++)for(var xx=rx;xx<rx+rw;xx++)tiles[yy][xx]=TILE.FLOOR;
+  }
+  function corridor(x1,y1,x2,y2){
+    var x=x1,y=y1;
+    var horizFirst=rng()<0.5;
+    function hline(){while(x!==x2){tiles[y][x]=TILE.FLOOR;x+=x<x2?1:-1;}tiles[y][x]=TILE.FLOOR;}
+    function vline(){while(y!==y2){tiles[y][x]=TILE.FLOOR;y+=y<y2?1:-1;}tiles[y][x]=TILE.FLOOR;}
+    if(horizFirst){hline();vline();}else{vline();hline();}
+  }
+  for(var i2=1;i2<rooms.length;i2++)corridor(rooms[i2-1].cx,rooms[i2-1].cy,rooms[i2].cx,rooms[i2].cy);
+  // extra loops
+  for(var e=0;e<2&&rooms.length>3;e++){
+    var a=rooms[Math.floor(rng()*rooms.length)],b=rooms[Math.floor(rng()*rooms.length)];
+    if(a!==b)corridor(a.cx,a.cy,b.cx,b.cy);
+  }
+  var start={x:rooms[0].cx,y:rooms[0].cy};
+  var last=rooms[rooms.length-1];
+  var stairs={x:last.cx,y:last.cy};
+  if(stairs.x===start.x&&stairs.y===start.y)stairs={x:last.x,y:last.y};
+  tiles[stairs.y][stairs.x]=TILE.STAIRS;
+  function freeCell(){
+    for(var t=0;t<200;t++){
+      var rm=rooms[1+Math.floor(rng()*(rooms.length-1))]||rooms[0];
+      var x=rm.x+Math.floor(rng()*rm.w),y=rm.y+Math.floor(rng()*rm.h);
+      if(tiles[y][x]===TILE.FLOOR&&!(x===start.x&&y===start.y))return{x:x,y:y};
+    }
+    return null;
+  }
+  var occupied={};occupied[start.x+','+start.y]=1;occupied[stairs.x+','+stairs.y]=1;
+  var monsters=[],mCount=5+depth*2;
+  var pool=MONSTER_TYPES.filter(function(m){return m.minDepth<=depth;});
+  for(var m=0;m<mCount;m++){
+    var c=freeCell();if(!c||occupied[c.x+','+c.y])continue;
+    occupied[c.x+','+c.y]=1;
+    var base=pool[Math.floor(rng()*pool.length)];
+    var scale=1+(depth-1)*0.18;
+    monsters.push({x:c.x,y:c.y,name:base.name,glyph:base.glyph,
+      hp:Math.round(base.hp*scale),maxHp:Math.round(base.hp*scale),
+      atk:Math.round(base.atk*scale),def:base.def,xp:Math.round(base.xp*scale)});
+  }
+  var items=[];
+  var itemKinds=['potion','potion','weapon','armor','gold','gold','gold'];
+  for(var k=0;k<itemKinds.length;k++){
+    var c2=freeCell();if(!c2||occupied[c2.x+','+c2.y])continue;
+    occupied[c2.x+','+c2.y]=1;
+    var kind=itemKinds[k];
+    items.push({x:c2.x,y:c2.y,kind:kind,
+      glyph:kind==='potion'?'🧪':kind==='weapon'?'⚔':kind==='armor'?'🛡':'$',
+      amount:kind==='gold'?5+Math.floor(rng()*20*depth):kind==='weapon'?1+Math.floor(rng()*2):kind==='armor'?1:0});
+  }
+  return{tiles:tiles,rooms:rooms,start:start,stairs:stairs,monsters:monsters,items:items,width:W,height:H,depth:depth};
+}
+function isConnected(dungeon){
+  var tiles=dungeon.tiles,seen={},q=[dungeon.start],total=0;
+  for(var y=0;y<H;y++)for(var x=0;x<W;x++)if(tiles[y][x]!==TILE.WALL)total++;
+  seen[dungeon.start.x+','+dungeon.start.y]=1;
+  while(q.length){var c=q.pop();
+    var dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+    for(var i=0;i<4;i++){var nx=c.x+dirs[i][0],ny=c.y+dirs[i][1];
+      if(nx<0||ny<0||nx>=W||ny>=H)continue;
+      if(tiles[ny][nx]===TILE.WALL||seen[nx+','+ny])continue;
+      seen[nx+','+ny]=1;q.push({x:nx,y:ny});}}
+  return Object.keys(seen).length===total;
+}
+function hasLOS(tiles,x1,y1,x2,y2){
+  var dx=Math.abs(x2-x1),dy=Math.abs(y2-y1);
+  var sx=x1<x2?1:-1,sy=y1<y2?1:-1,err=dx-dy,x=x1,y=y1;
+  while(!(x===x2&&y===y2)){
+    var e2=2*err;
+    if(e2>-dy){err-=dy;x+=sx;}
+    if(e2<dx){err+=dx;y+=sy;}
+    if(x===x2&&y===y2)break;
+    if(tiles[y][x]===TILE.WALL)return false;
+  }
+  return true;
+}
+function computeFOV(tiles,px,py,radius){
+  radius=radius||8;var vis={};
+  for(var y=Math.max(0,py-radius);y<=Math.min(H-1,py+radius);y++)
+    for(var x=Math.max(0,px-radius);x<=Math.min(W-1,px+radius);x++){
+      var d=Math.sqrt((x-px)*(x-px)+(y-py)*(y-py));
+      if(d<=radius&&hasLOS(tiles,px,py,x,y))vis[x+','+y]=1;
+    }
+  vis[px+','+py]=1;
+  return vis;
+}
+function xpForLevel(level){return 20*level+10*level*level;}
+function createGame(seed){
+  seed=(seed===undefined)?Math.floor(Math.random()*1e9):seed;
+  var st={seed:seed,depth:1,turn:0,kills:0,gold:0,dead:false,won:false,
+    player:{x:0,y:0,hp:30,maxHp:30,atk:7,def:2,level:1,xp:0,potions:2},
+    dungeon:null,explored:{},visible:{},log:[]};
+  loadDepth(st,1);
+  return st;
+}
+function loadDepth(st,depth){
+  st.depth=depth;
+  st.dungeon=generateDungeon(st.seed+depth*7919,depth);
+  st.player.x=st.dungeon.start.x;st.player.y=st.dungeon.start.y;
+  st.explored={};
+  updateFOV(st);
+}
+function updateFOV(st){
+  st.visible=computeFOV(st.dungeon.tiles,st.player.x,st.player.y,8);
+  for(var k in st.visible)st.explored[k]=1;
+}
+function score(st){return st.depth*100+st.kills*25+st.gold+st.player.level*50;}
+function logMsg(st,msg,cls){st.log.push({msg:msg,cls:cls||''});if(st.log.length>60)st.log.shift();}
+function monsterAt(st,x,y){for(var i=0;i<st.dungeon.monsters.length;i++){var m=st.dungeon.monsters[i];if(m.x===x&&m.y===y)return m;}return null;}
+function calcDamage(atk,def,rng){
+  rng=rng||Math.random;
+  var raw=atk+Math.floor(rng()*5)-2;
+  return Math.max(1,raw-def);
+}
+function gainXP(st,amount){
+  var p=st.player;p.xp+=amount;var leveled=false;
+  while(p.xp>=xpForLevel(p.level)){
+    p.xp-=xpForLevel(p.level);p.level++;leveled=true;
+    p.maxHp+=8;p.atk+=2;p.def+=1;p.hp=Math.min(p.maxHp,p.hp+Math.ceil(p.maxHp*0.5));
+    logMsg(st,'⭐ 升級！現在是等級 '+p.level+'（生命上限 '+p.maxHp+'、攻擊 '+p.atk+'、防禦 '+p.def+'）','good');
+  }
+  return leveled;
+}
+function killMonster(st,m){
+  var idx=st.dungeon.monsters.indexOf(m);
+  if(idx>=0)st.dungeon.monsters.splice(idx,1);
+  st.kills++;st.gold+=3+st.depth;
+  logMsg(st,'⚔️ 擊殺了'+m.name+'！獲得 '+m.xp+' 經驗。','gold');
+  gainXP(st,m.xp);
+}
+function monsterTurn(st,rng){
+  rng=rng||Math.random;
+  var p=st.player,tiles=st.dungeon.tiles;
+  var list=st.dungeon.monsters.slice();
+  for(var i=0;i<list.length;i++){
+    var m=list[i];
+    if(st.dead)break;
+    if(st.dungeon.monsters.indexOf(m)<0)continue;
+    var dx=p.x-m.x,dy=p.y-m.y,dist=Math.max(Math.abs(dx),Math.abs(dy));
+    if(dist<=1){
+      var dmg=calcDamage(m.atk,p.def,rng);
+      p.hp-=dmg;
+      logMsg(st,m.name+' 攻擊你，造成 '+dmg+' 點傷害（剩 '+Math.max(0,p.hp)+' HP）','bad');
+      if(p.hp<=0){p.hp=0;st.dead=true;logMsg(st,'💀 你死在地牢第 '+st.depth+' 層。永久死亡——這一局結束了。','bad');}
+      continue;
+    }
+    var sees=dist<=8&&hasLOS(tiles,m.x,m.y,p.x,p.y);
+    var step=null;
+    if(sees){
+      var cands=[];
+      for(var oy=-1;oy<=1;oy++)for(var ox=-1;ox<=1;ox++){
+        if(!ox&&!oy)continue;
+        var nx=m.x+ox,ny=m.y+oy;
+        if(nx<0||ny<0||nx>=W||ny>=H)continue;
+        if(tiles[ny][nx]===TILE.WALL)continue;
+        if(nx===p.x&&ny===p.y)continue;
+        if(monsterAt(st,nx,ny))continue;
+        cands.push({x:nx,y:ny,d:Math.max(Math.abs(p.x-nx),Math.abs(p.y-ny))});
+      }
+      cands.sort(function(a,b){return a.d-b.d;});
+      if(cands.length&&cands[0].d<dist)step=cands[0];
+    }else if(rng()<0.3){
+      var dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+      var d=dirs[Math.floor(rng()*4)];
+      var wx=m.x+d[0],wy=m.y+d[1];
+      if(wx>=0&&wy>=0&&wx<W&&wy<H&&tiles[wy][wx]!==TILE.WALL&&!(wx===p.x&&wy===p.y)&&!monsterAt(st,wx,wy))
+        step={x:wx,y:wy};
+    }
+    if(step){m.x=step.x;m.y=step.y;}
+  }
+}
+function movePlayer(st,dx,dy,rng){
+  rng=rng||Math.random;
+  if(st.dead)return{ok:false,reason:'dead'};
+  var p=st.player,tiles=st.dungeon.tiles;
+  var nx=p.x+dx,ny=p.y+dy;
+  if(dx===0&&dy===0){st.turn++;monsterTurn(st,rng);updateFOV(st);return{ok:true,action:'wait'};}
+  if(nx<0||ny<0||nx>=W||ny>=H||tiles[ny][nx]===TILE.WALL)
+    return{ok:false,reason:'wall'};
+  var m=monsterAt(st,nx,ny);
+  if(m){
+    var dmg=calcDamage(p.atk,m.def,rng);
+    m.hp-=dmg;
+    logMsg(st,'你攻擊'+m.name+'，造成 '+dmg+' 點傷害（剩 '+Math.max(0,m.hp)+' HP）');
+    if(m.hp<=0)killMonster(st,m);
+    st.turn++;monsterTurn(st,rng);updateFOV(st);
+    return{ok:true,action:'attack',damage:dmg,killed:m.hp<=0};
+  }
+  p.x=nx;p.y=ny;st.turn++;
+  // pickup
+  for(var i=st.dungeon.items.length-1;i>=0;i--){
+    var it=st.dungeon.items[i];
+    if(it.x===nx&&it.y===ny){
+      st.dungeon.items.splice(i,1);
+      if(it.kind==='potion'){p.potions++;logMsg(st,'🧪 撿到藥水（共 '+p.potions+' 瓶，按 Q 喝）','good');}
+      else if(it.kind==='weapon'){p.atk+=it.amount;logMsg(st,'⚔ 撿到更好的武器！攻擊 +'+it.amount+'（現 '+p.atk+'）','good');}
+      else if(it.kind==='armor'){p.def+=it.amount;logMsg(st,'🛡 撿到防具！防禦 +'+it.amount+'（現 '+p.def+'）','good');}
+      else{st.gold+=it.amount;logMsg(st,'$ 撿到 '+it.amount+' 金幣','gold');}
+    }
+  }
+  if(tiles[ny][nx]===TILE.STAIRS)logMsg(st,'你站在向下的樓梯上——按 > 或「下樓梯」深入。','good');
+  monsterTurn(st,rng);updateFOV(st);
+  return{ok:true,action:'move'};
+}
+function usePotion(st,rng){
+  if(st.dead)return{ok:false,reason:'dead'};
+  var p=st.player;
+  if(p.potions<=0){logMsg(st,'沒有藥水了！','bad');return{ok:false,reason:'none'};}
+  if(p.hp>=p.maxHp){logMsg(st,'生命已滿，不需要喝藥水。');return{ok:false,reason:'full'};}
+  p.potions--;
+  var heal=Math.min(p.maxHp-p.hp,Math.ceil(p.maxHp*0.5));
+  p.hp+=heal;
+  logMsg(st,'🧪 喝下藥水，回復 '+heal+' HP（剩 '+p.potions+' 瓶）','good');
+  st.turn++;monsterTurn(st,rng);updateFOV(st);
+  return{ok:true,healed:heal};
+}
+function descend(st){
+  if(st.dead)return{ok:false,reason:'dead'};
+  var p=st.player;
+  if(st.dungeon.tiles[p.y][p.x]!==TILE.STAIRS){
+    logMsg(st,'這裡沒有樓梯。找到 > 才能下樓。','bad');
+    return{ok:false,reason:'no-stairs'};
+  }
+  loadDepth(st,st.depth+1);
+  logMsg(st,'⬇️ 你深入地牢第 '+st.depth+' 層……怪物更強了。','gold');
+  return{ok:true,depth:st.depth};
+}
+// ---------- UI ----------
+var state=createGame();
+logMsg(state,'你踏入深淵地牢。找到樓梯 > 往下走，活得越深越好。','gold');
+var boardEl=document.getElementById('board'),hudEl=document.getElementById('hud'),
+    logEl=document.getElementById('log'),bannerEl=document.getElementById('banner'),
+    hpFill=document.getElementById('hpfill');
+boardEl.style.gridTemplateColumns='repeat('+W+',auto)';
+function render(){
+  var st=state,p=st.player,tiles=st.dungeon.tiles;
+  hudEl.innerHTML='<span>🏰 深度 <b>'+st.depth+'</b> 層</span>'+
+    '<span>❤️ <b>'+p.hp+'</b>/'+p.maxHp+'</span>'+
+    '<span>⭐ 等級 <b>'+p.level+'</b>（XP '+p.xp+'/'+xpForLevel(p.level)+'）</span>'+
+    '<span>⚔ 攻擊 <b>'+p.atk+'</b></span><span>🛡 防禦 <b>'+p.def+'</b></span>'+
+    '<span>🧪 藥水 <b>'+p.potions+'</b></span><span>$ 金幣 <b>'+st.gold+'</b></span>'+
+    '<span>💀 擊殺 <b>'+st.kills+'</b></span><span>🏆 分數 <b>'+score(st)+'</b></span>';
+  hpFill.style.width=Math.max(0,p.hp/p.maxHp*100)+'%';
+  var html='';
+  for(var y=0;y<H;y++)for(var x=0;x<W;x++){
+    var key=x+','+y,vis=st.visible[key],exp=st.explored[key];
+    var ch=' ',cls='cell hidden';
+    if(vis||exp){
+      var t=tiles[y][x];
+      ch=t===TILE.WALL?'#':t===TILE.STAIRS?'>':'·';
+      cls='cell '+(t===TILE.WALL?'wall':t===TILE.STAIRS?'stairs':'floor')+(vis?'':' explored');
+      if(vis){
+        for(var i=0;i<st.dungeon.items.length;i++){var it=st.dungeon.items[i];
+          if(it.x===x&&it.y===y){ch=it.glyph;cls='cell item';}}
+        var m=monsterAt(st,x,y);
+        if(m){ch=m.glyph;cls='cell monster';}
+        if(p.x===x&&p.y===y){ch='@';cls='cell player';}
+      }
+    }
+    html+='<span class="'+cls+'">'+ch+'</span>';
+  }
+  boardEl.innerHTML=html;
+  logEl.innerHTML=st.log.slice(-30).map(function(l){
+    return '<div class="'+l.cls+'">'+l.msg.replace(/</g,'&lt;')+'</div>';}).join('');
+  logEl.scrollTop=logEl.scrollHeight;
+  if(st.dead){
+    bannerEl.className='banner show dead';
+    bannerEl.textContent='💀 你死在第 '+st.depth+' 層 — 最終分數 '+score(st)+'（擊殺 '+st.kills+'、等級 '+p.level+'）。按「新的一局」重來。';
+  }else{bannerEl.className='banner';bannerEl.textContent='';}
+  document.getElementById('potionBtn').textContent='🧪 喝藥水 (Q) ×'+p.potions;
+}
+function act(fn){fn();render();}
+document.querySelectorAll('.dpad button').forEach(function(b){
+  b.addEventListener('click',function(){
+    var parts=b.getAttribute('data-dir').split(',');
+    act(function(){movePlayer(state,+parts[0],+parts[1]);});
+  });
+});
+document.getElementById('potionBtn').addEventListener('click',function(){act(function(){usePotion(state);});});
+document.getElementById('descendBtn').addEventListener('click',function(){act(function(){descend(state);});});
+document.getElementById('restartBtn').addEventListener('click',function(){
+  state=createGame();
+  logMsg(state,'新的冒險開始。你踏入深淵地牢第 1 層。','gold');
+  render();
+});
+var KEYS={arrowup:[0,-1],w:[0,-1],k:[0,-1],arrowdown:[0,1],s:[0,1],j:[0,1],
+  arrowleft:[-1,0],a:[-1,0],h:[-1,0],arrowright:[1,0],d:[1,0],l:[1,0],
+  y:[-1,-1],u:[1,-1],b:[-1,1],n:[1,1],'.':[0,0]};
+document.addEventListener('keydown',function(e){
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  var k=e.key.toLowerCase();
+  if(KEYS[k]){e.preventDefault();act(function(){movePlayer(state,KEYS[k][0],KEYS[k][1]);});}
+  else if(k==='q'){act(function(){usePotion(state);});}
+  else if(e.key==='>'||k==='enter'){act(function(){descend(state);});}
+});
+render();
+window.__app={W:W,H:H,TILE:TILE,MONSTER_TYPES:MONSTER_TYPES,mulberry32:mulberry32,
+  generateDungeon:generateDungeon,isConnected:isConnected,hasLOS:hasLOS,computeFOV:computeFOV,
+  createGame:createGame,movePlayer:movePlayer,usePotion:usePotion,descend:descend,
+  gainXP:gainXP,xpForLevel:xpForLevel,calcDamage:calcDamage,score:score,monsterAt:monsterAt,
+  getState:function(){return state;}};
+})();
+</script>
+</body>
+</html>
